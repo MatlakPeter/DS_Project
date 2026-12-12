@@ -1,0 +1,68 @@
+@startuml
+skinparam componentStyle uml2
+skinparam nodesep 40
+skinparam ranksep 50
+
+node "Client Device" as ClientNode {
+    artifact "Web Browser" as Browser
+}
+
+node "Docker Host (App Server)" as DockerHost {
+    
+    node "API Gateway Container" as GatewayNode {
+        component "Traefik (Reverse Proxy)" as Traefik
+    }
+    
+    node "Frontend Container" as FrontendNode {
+        component "React SPA" as ReactApp
+    }
+    
+    node "Auth Service Container" as AuthNode {
+        component "Auth Microservice\n(FastAPI)" as AuthService
+    }
+    
+    node "User Service Container" as UserNode {
+        component "User Microservice\n(FastAPI)" as UserService
+    }
+    
+    node "Device Service Container" as DeviceNode {
+        component "Device Microservice\n(FastAPI)" as DeviceService
+    }
+    
+    node "Auth DB Container" as AuthDBNode {
+        database "auth-db\n(PostgreSQL)" as AuthDB
+    }
+    
+    node "User DB Container" as UserDBNode {
+        database "user-db\n(PostgreSQL)" as UserDB
+    }
+    
+    node "Device DB Container" as DeviceDBNode {
+        database "device-db\n(PostgreSQL)" as DeviceDB
+    }
+}
+
+' External Connections
+Browser -down-> Traefik : HTTP :80 (REST / JWT)
+
+' Internal Gateway Routing
+Traefik -down-> ReactApp : Route /
+Traefik -down-> AuthService : Route /api/auth
+Traefik -down-> UserService : Route /api/users
+Traefik -down-> DeviceService : Route /api/devices
+
+' Forward Auth Middleware
+Traefik .right.> AuthService : /api/auth/validate\n(ForwardAuth)
+
+' Inter-service Communication
+AuthService -right-> UserService : POST /api/users\n(Sync Profile)
+UserService -right-> DeviceService : PUT /api/devices/{id}/unassign\n(Cleanup)
+UserService -left-> AuthService : DELETE /api/auth/{id}\n(Cleanup)
+DeviceService -left-> UserService : GET /api/users/{id}\n(Verify)
+
+' Database Connections
+AuthService -down-> AuthDB : TCP :5432
+UserService -down-> UserDB : TCP :5432
+DeviceService -down-> DeviceDB : TCP :5432
+
+@enduml

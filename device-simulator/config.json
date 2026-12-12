@@ -1,0 +1,8 @@
+{
+  "device_id": "11111111-1111-1111-1111-111111111111",
+  "rabbitmq_host": "localhost",
+  "rabbitmq_port": 5672,
+  "rabbitmq_user": "user",
+  "rabbitmq_pass": "password",
+  "queue_name": "sensor.data.queue"
+}

@@ -1,0 +1,100 @@
+@startuml
+title Energy Management System — Assignment 2 UML Deployment Diagram
+skinparam componentStyle uml2
+skinparam shadowing false
+skinparam linetype ortho
+
+node "Client Device" as client_node {
+    component "Web Browser\n(React SPA + Chart.js)" as browser
+}
+
+node "Desktop Host Machine" as sim_node {
+    artifact "Device Data Simulator\n(Python 3 / pika)" as simulator
+}
+
+node "Docker Host (Network: app-net)" as docker_host {
+
+    node "Container: api-gateway\n(Traefik v2.11)" as traefik_node {
+        component "Reverse Proxy\n& ForwardAuth\nPorts: 80, 8080" as traefik
+    }
+
+    node "Container: frontend-client\n(Node 20 Alpine)" as fe_node {
+        component "React Frontend\nPort: 3000" as frontend
+    }
+
+    node "Container: auth-service\n(Python 3.12 / FastAPI)" as auth_node {
+        component "Auth REST API\n+ AuthSyncConsumer\nPort: 8000" as auth_svc
+    }
+
+    node "Container: user-service\n(Python 3.12 / FastAPI)" as user_node {
+        component "User REST API\n+ Event Publisher\nPort: 8000" as user_svc
+    }
+
+    node "Container: device-service\n(Python 3.12 / FastAPI)" as dev_node {
+        component "Device REST API\n+ UserSyncConsumer\n+ Event Publisher\nPort: 8000" as dev_svc
+    }
+
+    node "Container: monitoring-service\n(Python 3.12 / FastAPI)" as mon_node {
+        component "Monitoring REST API\n+ SensorDataConsumer\n+ DeviceSyncConsumer\nPort: 8000" as mon_svc
+    }
+
+    node "Container: rabbitmq\n(RabbitMQ 4 Management)" as mq_node {
+        queue "sensor.data.queue\n(Durable)" as q_sensor
+        component "sync.exchange\n(Topic, Durable)" as ex_sync
+        queue "auth.sync.queue\n(user.updated, user.deleted)" as q_auth
+        queue "device.sync.queue\n(user.#)" as q_dev
+        queue "monitoring.sync.queue\n(device.#, user.deleted)" as q_mon
+
+        ex_sync --> q_auth
+        ex_sync --> q_dev
+        ex_sync --> q_mon
+    }
+
+    node "Container: auth-db\n(PostgreSQL 16)" as auth_db_node {
+        database "auth_db\nPort: 5432 (Host: 5433)" as auth_db
+    }
+
+    node "Container: user-db\n(PostgreSQL 16)" as user_db_node {
+        database "user_db\nPort: 5432 (Host: 5434)" as user_db
+    }
+
+    node "Container: device-db\n(PostgreSQL 16)" as dev_db_node {
+        database "device_db\nPort: 5432 (Host: 5435)" as dev_db
+    }
+
+    node "Container: monitoring-db\n(PostgreSQL 16)" as mon_db_node {
+        database "monitoring_db\nPort: 5432 (Host: 5436)" as mon_db
+    }
+}
+
+' Browser -> Gateway
+browser --> traefik : HTTP :80
+
+' Gateway routing & ForwardAuth
+traefik --> frontend : HTTP :3000\n(/)
+traefik --> auth_svc : HTTP :8000\n(/api/auth + ForwardAuth)
+traefik --> user_svc : HTTP :8000\n(/api/users)
+traefik --> dev_svc : HTTP :8000\n(/api/devices)
+traefik --> mon_svc : HTTP :8000\n(/api/monitoring)
+
+' Synchronous registration call
+auth_svc --> user_svc : HTTP POST /api/users
+
+' Telemetry pipeline (AMQP)
+simulator --> q_sensor : AMQP :5672\nJSON <ts, device_id, value>
+q_sensor --> mon_svc : AMQP Consume\n(Manual ACK)
+
+' Event-driven synchronization (AMQP)
+user_svc --> ex_sync : AMQP Publish\n(user.*)
+dev_svc --> ex_sync : AMQP Publish\n(device.*)
+q_auth --> auth_svc : AMQP Consume
+q_dev --> dev_svc : AMQP Consume
+q_mon --> mon_svc : AMQP Consume
+
+' Database connections
+auth_svc --> auth_db : TCP :5432 (SQL)
+user_svc --> user_db : TCP :5432 (SQL)
+dev_svc --> dev_db : TCP :5432 (SQL)
+mon_svc --> mon_db : TCP :5432 (SQL)
+
+@enduml
