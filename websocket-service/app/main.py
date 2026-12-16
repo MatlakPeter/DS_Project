@@ -15,6 +15,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logger = logging.getLogger("websocket")
 
 QUEUE_NAME = os.getenv("NOTIFICATION_QUEUE_NAME", "notification.queue")
+CHAT_QUEUE = os.getenv("CHAT_QUEUE_NAME", "chat.inbound.queue")
 ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "http://localhost,http://127.0.0.1").split(",")
 
 manager = ConnectionManager()
@@ -39,6 +40,8 @@ async def lifespan(app: FastAPI):
     )
     channel = await connection.channel()
     await channel.set_qos(prefetch_count=10)
+    await channel.declare_queue(CHAT_QUEUE, durable=True)
+    app.state.channel = channel
     queue = await channel.declare_queue(QUEUE_NAME, durable=True)
     await queue.consume(handle_notification)
     yield
@@ -73,9 +76,24 @@ async def websocket_endpoint(socket: WebSocket):
     manager.add(user_id, socket)
     try:
         await socket.send_json({"type": "connected"})
+        last_sent = 0.0
         async with asyncio.timeout(claims["exp"] - time.time()):
             while True:
-                await socket.receive_text()  # chat is handled here later
+                raw = await socket.receive_text()
+                try:
+                    data = json.loads(raw)
+                    text = data["text"].strip()
+                    is_chat = data["type"] == "chat" and 0 < len(text) <= 500
+                except (ValueError, KeyError, AttributeError, TypeError):
+                    continue
+                if not is_chat or time.monotonic() - last_sent < 1:  # at most 1 message/second
+                    continue
+                last_sent = time.monotonic()
+                body = json.dumps({"user_id": user_id, "text": text}).encode()
+                await socket.app.state.channel.default_exchange.publish(
+                    aio_pika.Message(body, delivery_mode=aio_pika.DeliveryMode.PERSISTENT),
+                    routing_key=CHAT_QUEUE,
+                )
     except TimeoutError:
         await socket.close(code=4401)
     except WebSocketDisconnect:

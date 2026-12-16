@@ -277,6 +277,23 @@ services:
     networks:
       - app-net
 
+  # --- Customer Support Service (rule-based chatbot) ---
+  support-service:
+    build: ./support-service
+    container_name: support-service
+    restart: on-failure
+    environment:
+      PYTHONUNBUFFERED: "1"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER:?RABBITMQ_USER is required}
+      RABBITMQ_PASS: ${RABBITMQ_PASS:?RABBITMQ_PASS is required}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - app-net
+
   # --- Frontend Client ---
   frontend:
     build: ./frontend

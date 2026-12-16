@@ -29,7 +29,7 @@ function App() {
                     </nav>
                 )}
 
-                {auth.token && <Notifications token={auth.token} />}
+                {auth.token && <Notifications token={auth.token} role={auth.role} />}
 
                 <Routes>
                     {/* Public Route */}

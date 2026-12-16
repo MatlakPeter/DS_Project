@@ -11,7 +11,7 @@ import pika
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import SessionLocal
-from app.models import HourlyConsumption, Measurement
+from app.models import DeviceReplica, HourlyConsumption, Measurement
 
 logger = logging.getLogger("monitoring.consumer")
 
@@ -20,6 +20,7 @@ RABBITMQ_PORT = int(os.getenv("RABBITMQ_PORT", "5672"))
 RABBITMQ_USER = os.getenv("RABBITMQ_USER", "user")
 RABBITMQ_PASS = os.getenv("RABBITMQ_PASS", "pass")
 SENSOR_QUEUE_NAME = os.getenv("SENSOR_QUEUE_NAME", "sensor.data.queue")
+NOTIFICATION_QUEUE_NAME = os.getenv("NOTIFICATION_QUEUE_NAME", "notification.queue")
 
 
 def parse_timestamp(raw_ts) -> datetime:
@@ -35,7 +36,7 @@ def parse_timestamp(raw_ts) -> datetime:
     raise ValueError(f"Unsupported timestamp format: {raw_ts!r}")
 
 
-def process_measurement(payload: dict) -> tuple[UUID, datetime, float, bool]:
+def process_measurement(payload: dict) -> tuple[UUID, datetime, float, bool, dict | None]:
     """
     Validates and persists one sensor reading atomically.
     Returns (device_id, hour_timestamp, value, was_duplicate).
@@ -64,7 +65,7 @@ def process_measurement(payload: dict) -> tuple[UUID, datetime, float, bool]:
         res = db.execute(meas_stmt)
         if res.rowcount == 0:
             db.commit()
-            return device_id, hour_ts, value, True
+            return device_id, hour_ts, value, True, None
 
         # 2. Add value into the corresponding hourly total in the same DB transaction
         hourly_stmt = (
@@ -82,9 +83,30 @@ def process_measurement(payload: dict) -> tuple[UUID, datetime, float, bool]:
                 },
             )
         )
-        db.execute(hourly_stmt)
+        new_total = db.execute(
+            hourly_stmt.returning(HourlyConsumption.total_consumption)
+        ).scalar_one()
+
+        # Alert only when THIS reading crosses the limit: one alert per device per hour
+        alert = None
+        device = db.get(DeviceReplica, device_id)
+        if (
+            device
+            and device.user_id
+            and device.max_consumption is not None
+            and new_total - value <= device.max_consumption < new_total
+        ):
+            alert = {
+                "user_id": str(device.user_id),
+                "type": "overconsumption",
+                "device_id": str(device_id),
+                "message": (
+                    f"Device '{device.name}' exceeded its limit of {device.max_consumption:.2f} kWh "
+                    f"for the hour starting {hour_ts:%H:%M} UTC (now {new_total:.2f} kWh)."
+                ),
+            }
         db.commit()
-        return device_id, hour_ts, value, False
+        return device_id, hour_ts, value, False, alert
     except Exception:
         db.rollback()
         raise
@@ -119,7 +141,7 @@ class SensorDataConsumer:
             payload = json.loads(raw_text)
             if not isinstance(payload, dict):
                 raise ValueError("Payload must be a JSON object")
-            device_id, hour_ts, value, is_dup = process_measurement(payload)
+            device_id, hour_ts, value, is_dup, alert = process_measurement(payload)
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             # Permanent payload error -> reject without requeue to prevent poison-message loops
             logger.error("[RabbitMQ] Malformed message rejected (no requeue): %s | error=%s", raw_text, exc)
@@ -142,6 +164,18 @@ class SensorDataConsumer:
                 hour_ts.isoformat(),
             )
 
+        if alert:
+            try:
+                channel.basic_publish(
+                    exchange="",
+                    routing_key=NOTIFICATION_QUEUE_NAME,
+                    body=json.dumps(alert),
+                    properties=pika.BasicProperties(delivery_mode=2),
+                )
+                logger.info("[Monitoring] Overconsumption alert sent: %s", alert["message"])
+            except Exception:
+                logger.exception("Could not publish overconsumption alert")
+
         # Manual ACK only after DB commit succeeds
         channel.basic_ack(delivery_tag=method.delivery_tag)
 
@@ -163,6 +197,7 @@ class SensorDataConsumer:
 
                 # Durable queue so queued telemetry survives broker restarts
                 channel.queue_declare(queue=SENSOR_QUEUE_NAME, durable=True)
+                channel.queue_declare(queue=NOTIFICATION_QUEUE_NAME, durable=True)
                 # Process one unacknowledged message at a time
                 channel.basic_qos(prefetch_count=1)
                 channel.basic_consume(
