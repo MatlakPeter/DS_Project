@@ -253,6 +253,30 @@ services:
     networks:
       - app-net
 
+  # --- WebSocket Service ---
+  websocket-service:
+    build: ./websocket-service
+    container_name: websocket-service
+    restart: on-failure
+    environment:
+      PYTHONUNBUFFERED: "1"
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER:?RABBITMQ_USER is required}
+      RABBITMQ_PASS: ${RABBITMQ_PASS:?RABBITMQ_PASS is required}
+      NOTIFICATION_QUEUE_NAME: notification.queue
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.ws.rule=PathPrefix(`/api/ws`)"
+      - "traefik.http.routers.ws.entrypoints=web"
+      - "traefik.http.services.ws.loadbalancer.server.port=8000"
+    networks:
+      - app-net
+
   # --- Frontend Client ---
   frontend:
     build: ./frontend

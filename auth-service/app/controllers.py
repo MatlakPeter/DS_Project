@@ -88,6 +88,15 @@ def decode_jwt(token: str) -> dict:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token format")
 
 
+def require_admin_token(
+    credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+) -> None:
+    if credentials is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    if decode_jwt(credentials.credentials).get("role") != UserRole.ADMIN.value:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator privileges required")
+
+
 # Endpoints
 
 @router.get("/health", summary="Service health check")
@@ -103,7 +112,17 @@ def health_check(db: Session = Depends(get_db)):
     summary="Register a new user account (creates credential + user profile)",
     responses={409: {"description": "Username or email already exists"}},
 )
-def register(dto: RegisterDTO, db: Session = Depends(get_db)):
+def register(
+    dto: RegisterDTO,
+    db: Session = Depends(get_db),
+    credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+):
+    # Only an admin may create admins, except for the very first one
+    if dto.role == UserRole.ADMIN:
+        stmt = select(Credential.id).where(Credential.role == UserRole.ADMIN).limit(1)
+        if db.scalars(stmt).first() is not None:
+            require_admin_token(credentials)
+
     user_id = uuid.uuid4()
 
     # Stage the credential in auth-db
@@ -205,6 +224,7 @@ def validate_token(
     "/{user_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a user's credentials",
+    dependencies=[Depends(require_admin_token)],
     responses={404: {"description": "Credential not found"}},
 )
 def delete_credential(user_id: UUID, db: Session = Depends(get_db)):

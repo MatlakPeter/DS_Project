@@ -3,6 +3,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-d
 import Login from './Login';
 import AdminDashboard from './AdminDashboard';
 import ClientDashboard from './ClientDashboard';
+import Notifications from './Notifications';
 
 function App() {
     // Read initial auth state from localStorage
@@ -27,6 +28,8 @@ function App() {
                         <button onClick={handleLogout}>Logout</button>
                     </nav>
                 )}
+
+                {auth.token && <Notifications token={auth.token} />}
 
                 <Routes>
                     {/* Public Route */}
