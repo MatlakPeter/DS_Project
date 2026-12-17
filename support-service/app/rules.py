@@ -32,7 +32,7 @@ RULES = [
      "To use less energy: switch off devices you don't use, avoid peak evening hours "
      "and check your charts for unusual spikes."),
     (r"\b(admin|administrator|human|agent|real person|contact|speak to|talk to)\b",
-     "I can't connect you to an administrator yet. For now, contact your administrator directly."),
+     "Switch the chat to 'Administrator' (buttons at the top) to write to an administrator. They reply while they are online."),
     (r"\bhelp\b|what can you|\bfaq\b",
      "I can answer questions about " + TOPICS + "."),
 ]
@@ -40,9 +40,9 @@ RULES = [
 FALLBACK = "Sorry, I don't know that one yet. You can ask me about " + TOPICS + "."
 
 
-def answer(text: str) -> str:
+def answer(text: str) -> str | None:
     normalized = text.lower().replace("\u2019", "'")
     for pattern, reply in RULES:
         if re.search(pattern, normalized):
             return reply
-    return FALLBACK
+    return None  # no rule matched

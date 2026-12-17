@@ -25,9 +25,14 @@ async def handle_notification(message: aio_pika.abc.AbstractIncomingMessage) -> 
     # Acks on success; a malformed message is rejected and not requeued
     async with message.process(requeue=False):
         payload = json.loads(message.body)
-        user_id = str(payload.pop("user_id"))
-        delivered = await manager.send_to_user(user_id, payload)
-        logger.info("Notification for user=%s delivered to %d socket(s)", user_id, delivered)
+        if "to_role" in payload:
+            role = payload.pop("to_role")
+            delivered = await manager.send_to_role(role, payload)
+            logger.info("Message for role=%s delivered to %d socket(s)", role, delivered)
+        else:
+            user_id = str(payload.pop("user_id"))
+            delivered = await manager.send_to_user(user_id, payload)
+            logger.info("Notification for user=%s delivered to %d socket(s)", user_id, delivered)
 
 
 @asynccontextmanager
@@ -73,7 +78,8 @@ async def websocket_endpoint(socket: WebSocket):
         return
 
     user_id = claims["sub"]
-    manager.add(user_id, socket)
+    role = claims.get("role")
+    manager.add(user_id, role, socket)
     try:
         await socket.send_json({"type": "connected"})
         last_sent = 0.0
@@ -89,7 +95,14 @@ async def websocket_endpoint(socket: WebSocket):
                 if not is_chat or time.monotonic() - last_sent < 1:  # at most 1 message/second
                     continue
                 last_sent = time.monotonic()
-                body = json.dumps({"user_id": user_id, "text": text}).encode()
+                payload = {"user_id": user_id, "username": claims.get("username"), "role": role, "text": text}
+                if role == "ADMIN":
+                    payload["to_user_id"] = data.get("to_user_id")
+                    if not isinstance(payload["to_user_id"], str):
+                        continue
+                else:
+                    payload["target"] = "admin" if data.get("target") == "admin" else "bot"
+                body = json.dumps(payload).encode()
                 await socket.app.state.channel.default_exchange.publish(
                     aio_pika.Message(body, delivery_mode=aio_pika.DeliveryMode.PERSISTENT),
                     routing_key=CHAT_QUEUE,
@@ -99,4 +112,4 @@ async def websocket_endpoint(socket: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
-        manager.remove(user_id, socket)
+        manager.remove(user_id, role, socket)

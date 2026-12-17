@@ -288,6 +288,8 @@ services:
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: ${RABBITMQ_USER:?RABBITMQ_USER is required}
       RABBITMQ_PASS: ${RABBITMQ_PASS:?RABBITMQ_PASS is required}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
     depends_on:
       rabbitmq:
         condition: service_healthy
